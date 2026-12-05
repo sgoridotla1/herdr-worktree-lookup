@@ -1,0 +1,1 @@
+{"place":"none","title":"Worktree Lookup","focusable":true,"overlay":{"kind":"dialog","width":940,"height":650},"palette":[{"title":"Worktree Lookup","command":"mod.open","args":{"name":"worktree-lookup"},"group":"Git","words":"list search clean cleanup remove unused worktrees"}]}
