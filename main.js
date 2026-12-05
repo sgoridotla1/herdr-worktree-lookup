@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { appHome, checking, exec, focused, home, panes, pickFolder, readTextFile, setShared, shared, spaces, theme } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, home, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, theme } from "herdr";
 
 const extraRootsKey = "worktree-lookup.roots";
 const groupingKey = "worktree-lookup.groupByRepo";
@@ -88,7 +88,14 @@ export default class WorktreeLookup extends View {
   }
 
   refresh(cx) {
-    this.perform(cx, () => this.load());
+    this.perform(cx, async () => {
+      await this.load();
+      if (this.selection) {
+        const row = this.rows.find(row => row.path === this.selection.path);
+        this.selection = row && !row.bare && !row.missing ? row : null;
+        this.preview = this.selection ? await invoke("inspect", { path: row.path }) : null;
+      }
+    });
   }
 
   changeScope(allRepos, cx) {
@@ -109,11 +116,41 @@ export default class WorktreeLookup extends View {
     });
   }
 
+  inspect(row, cx) {
+    this.perform(cx, async () => {
+      this.selection = row;
+      this.preview = null;
+      cx.notify();
+      this.preview = await invoke("inspect", { path: row.path });
+    });
+  }
+
+  openTab(cx) {
+    const space = spaces().find(space => space.active);
+    if (!space || space.machine) return;
+    const row = this.selection;
+    try {
+      run("tab.new", { space: space.id, folder: row.path, name: row.branch || row.path.split("/").at(-1) });
+      const overlay = props()?.overlay;
+      if (overlay) closeOverlay(overlay);
+    } catch (error) {
+      this.error = error.message || String(error);
+      cx.notify();
+    }
+  }
+
   remove(cx) {
     const selection = this.selection;
-    this.selection = null;
+    if (this.busy || !selection || this.preview?.count !== 0 || protection(selection)) return;
     this.perform(cx, async () => {
-      await invoke("remove", { selection, folders: localFolders() });
+      try {
+        await invoke("remove", { selection, folders: localFolders() });
+      } catch (error) {
+        this.preview = await invoke("inspect", { path: selection.path }).catch(() => null);
+        throw error;
+      }
+      this.selection = null;
+      this.preview = null;
       this.rows = this.rows.filter(row => row.path !== selection.path);
       this.message = "Removed " + displayPath(selection.path);
       await this.load();
@@ -129,16 +166,18 @@ export default class WorktreeLookup extends View {
     const rows = this.rows.filter(row => !this.onlyUnused || !protection(row))
       .filter(row => [row.path, row.repo, row.branch, protection(row)].some(value => value.toLowerCase().includes(query)));
     const grouped = shared(groupingKey) === true;
+    const selection = this.selection;
+    const preview = this.preview;
+    const localSpace = spaces().some(space => space.active && !space.machine);
     const renderRow = row => {
       const reason = protection(row);
       return h_flex().px(8).py(6).gap(10).items_center().border_b(1).border_color(t.border)
         .child(v_flex().min_w(0).flex_1()
           .child(div().truncate().child(row.branch || (row.bare ? "Bare repository" : row.head.slice(0, 10) || "Unborn HEAD")))
           .child(div().truncate().text_size(11).text_color(t.dim).child(displayPath(row.path))))
-        .child(reason ? div().text_color(t.dim).text_size(11).child(reason)
-          : button("Remove", (_e, cx) => {
-            if (!this.busy) { this.selection = row; cx.notify(); }
-          }).id("remove:" + row.path));
+        .when(!!reason, el => el.child(div().text_color(t.dim).text_size(11).child(reason)))
+        .when(!row.bare && !row.missing, el => el.child(
+          button("Inspect", (_e, cx) => this.inspect(row, cx)).id("inspect:" + row.path)));
     };
 
     return v_flex().size_full().p(14).gap(8).bg(t.background).text_color(t.foreground).text_size(13)
@@ -161,12 +200,25 @@ export default class WorktreeLookup extends View {
       .when(!!this.message, el => el.child(div().child(this.message)))
       .when(this.errors.length > 0, el => el.child(div().truncate().text_color(t.blocked)
         .child(this.errors.length + " scan issues · " + this.errors[0])))
-      .when(!!this.selection, el => el.child(v_flex().p(10).gap(6).rounded(5).bg(t.raised)
-        .child(div().child("Remove " + displayPath(this.selection.path) + "?"))
-        .child(div().text_color(t.dim).child("Git keeps the branch. Ignored files in this checkout can be deleted."))
+      .when(!!selection, el => el.child(v_flex().p(10).gap(6).rounded(5).bg(t.raised)
+        .child(div().font_semibold().truncate().child(displayPath(selection.path)))
+        .child(div().text_color(t.dim).child(preview
+          ? (preview.count ? preview.count + " changed or untracked paths" : "Working tree clean")
+          : (this.busy ? "Checking Git status…" : "Git status unavailable")))
+        .when(Boolean(preview?.count), panel => panel
+          .child(v_flex().id("worktree-status").max_h(140).overflow_y_scroll()
+            .children(preview.entries.map(entry => div().font_family("monospace").truncate().child(entry))))
+          .when(preview.count > preview.entries.length, list => list.child(div().text_color(t.dim)
+            .child("Showing the first " + preview.entries.length + " paths. Run git status in the worktree for the full list."))))
+        .when(preview?.count === 0 && !protection(selection), panel => panel.child(div().text_color(t.dim)
+          .child("Removing this checkout keeps the branch. Ignored files in the checkout can be deleted.")))
         .child(h_flex().gap(8)
-          .child(button("Cancel", (_e, cx) => { this.selection = null; cx.notify(); }))
-          .child(button("Confirm removal", (_e, cx) => this.remove(cx))))))
+          .child(button("Close preview", (_e, cx) => {
+            if (!this.busy) { this.selection = null; this.preview = null; cx.notify(); }
+          }))
+          .when(localSpace && !this.busy, row => row.child(button("Open tab", (_e, cx) => this.openTab(cx))))
+          .when(!this.busy && preview?.count === 0 && !protection(selection), row =>
+            row.child(button("Confirm removal", (_e, cx) => this.remove(cx)))))))
       .child(div().relative().flex_1().min_h(0)
         .child(v_flex().id("inventory").size_full().overflow_y_scroll()
           .when(!rows.length && !this.busy, el => el.child(div().p(8).text_color(t.dim)

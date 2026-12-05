@@ -13,6 +13,8 @@ Follow [SETUP.md](SETUP.md) for manual setup, or give this prompt to a coding ag
 - **Current repo** lists the local worktrees registered to the current space's repository.
 - **All repos** scans local Herdr folders and common project and worktree directories. Use **Add folder** to include another location.
 - **Group by repo** places the current repo first.
-- **Unused in Herdr** surfaces linked checkouts to review. Confirm an individual removal to run Git's standard worktree removal. Git preserves the branch, and ignored files in the checkout can be deleted.
+- **Unused in Herdr** surfaces linked checkouts to review.
+- **Inspect** lists modified and untracked paths. **Open tab** starts a terminal in that checkout so you can review the full Git status and diffs.
+- **Confirm removal** appears for clean checkouts eligible for removal. Git preserves the branch, and ignored files in the checkout can be deleted.
 
 Removal checks for active Herdr terminals and spaces, local changes, untracked files, locks, and detached commits that have no ref. Main checkouts and worktrees in the default dev3 and Codex worktree directories are protected.

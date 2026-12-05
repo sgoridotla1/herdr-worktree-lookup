@@ -113,6 +113,19 @@ def inventory(roots, folders, current_folders=(), current_only=False):
     }
 
 
+def worktree_status(path):
+    return git(path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+
+
+def inspect_worktree(path):
+    checkout = Path(path).resolve()
+    top = Path(git(checkout, "rev-parse", "--show-toplevel").rstrip("\n")).resolve()
+    if top != checkout:
+        raise ValueError("This path is no longer a worktree root. Refresh the lookup.")
+    entries = worktree_status(checkout).splitlines()
+    return {"count": len(entries), "entries": entries[:100]}
+
+
 def remove(selection, folders):
     matches = [row for row in checkouts(selection["repo"]) if row["path"] == selection["path"]]
     if len(matches) != 1:
@@ -125,8 +138,7 @@ def remove(selection, folders):
     path = Path(row["path"]).resolve()
     if any(folder.is_relative_to(path) for folder in live_folders(folders)):
         raise ValueError("A Herdr terminal or space still uses this worktree.")
-    status = git(path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
-    if status:
+    if worktree_status(path):
         raise ValueError("The worktree has local changes or untracked files.")
     if not row["branch"] and not git(path, "for-each-ref", f"--contains={row['head']}", "--format=%(refname)"):
         raise ValueError("The detached commit is not reachable from a Git ref.")
@@ -137,7 +149,8 @@ def remove(selection, folders):
 if __name__ == "__main__":
     try:
         action, payload = sys.argv[1], json.loads(sys.argv[2])
-        result = inventory(**payload) if action == "list" else remove(**payload)
+        actions = {"list": inventory, "inspect": inspect_worktree, "remove": remove}
+        result = actions[action](**payload)
         print(json.dumps(result))
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(json.dumps({"error": str(error)}))
