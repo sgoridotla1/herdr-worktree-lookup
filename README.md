@@ -4,20 +4,9 @@ Browse local Git worktrees, find checkouts unused in Herdr, and review individua
 
 ## Install
 
-Requires the Herdr desktop app, Git, and Python 3.9 or newer on Herdr's local command path.
+Follow [SETUP.md](SETUP.md) for manual setup, or give this prompt to a coding agent running on the computer with Herdr:
 
-Clone into the Herdr mods directory using the exact folder name shown below. For a custom Herdr app home, use its mods directory.
-
-```sh
-git clone https://github.com/sgoridotla1/herdr-worktree-lookup.git \
-  ~/.config/herdr-app/mods/worktree-lookup
-```
-
-Open the command palette and select **Worktree Lookup**. To add a tab to the selected space, run:
-
-```sh
-herdr-app do tab.new --name Worktrees --mod worktree-lookup
-```
+> Read https://raw.githubusercontent.com/sgoridotla1/herdr-worktree-lookup/main/SETUP.md and set up Worktree Lookup in my Herdr app.
 
 ## Browse and clean up
 
