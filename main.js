@@ -1,9 +1,10 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, focused, home, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, theme } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, home, knownAgents, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, theme } from "herdr";
 
 const extraRootsKey = "worktree-lookup.roots";
 const groupingKey = "worktree-lookup.groupByRepo";
+const modDirectory = () => appHome() + "/mods/worktree-lookup";
 const localFolders = () => spaces().filter(space => !space.machine).map(space => space.folder).filter(Boolean);
 const displayPath = path => path.startsWith(home() + "/") ? "~" + path.slice(home().length) : path;
 
@@ -34,7 +35,7 @@ function protection(row) {
 }
 
 async function invoke(action, payload) {
-  const result = await exec("python3", [appHome() + "/mods/worktree-lookup/inventory.py", action, JSON.stringify(payload)], { timeout: 120000 });
+  const result = await exec("python3", [modDirectory() + "/inventory.py", action, JSON.stringify(payload)], { timeout: 120000 });
   if (!result.stdout.trim()) throw new Error(result.stderr.trim() || "The worktree command returned no result.");
   const data = JSON.parse(result.stdout);
   if (result.code !== 0) throw new Error(data.error || "The worktree command failed.");
@@ -66,12 +67,14 @@ export default class WorktreeLookup extends View {
         ...(shared(extraRootsKey) ?? []),
       );
     }
-    const data = await invoke("list", {
+    const query = {
       roots,
       folders: localFolders(),
       current_folders: current,
       current_only: !this.allRepos,
-    });
+    };
+    const data = await invoke("list", query);
+    this.inventoryQuery = query;
     this.rows = data.rows;
     this.errors = data.errors;
     this.currentRepo = data.currentRepo;
@@ -173,6 +176,44 @@ export default class WorktreeLookup extends View {
     }
   }
 
+  manageWithAgent(cx) {
+    const space = spaces().find(space => space.active);
+    const query = this.inventoryQuery;
+    if (!space || space.machine || !query || !this.rows.length) return;
+    const activeAgent = focused()?.agent;
+    const preferred = panes().find(pane => pane.terminal && pane.terminal === activeAgent)?.program?.key;
+    const checkout = this.rows.find(row => row.repo === this.currentRepo && row.main && !row.bare && !row.missing);
+    const context = {
+      inventory: query,
+      currentRepo: this.currentRepo,
+      search: this.input.value().trim(),
+      selectedPath: this.selection?.path ?? null,
+      helper: modDirectory() + "/inventory.py",
+    };
+    this.perform(cx, async () => {
+      const [agents, skill] = await Promise.all([
+        knownAgents(),
+        readTextFile(modDirectory() + "/skills/manage-worktrees/SKILL.md"),
+      ]);
+      if (!skill) throw new Error("The worktree cleanup skill is missing. Update Worktree Lookup.");
+      const installed = agents.filter(agent => agent.installed);
+      const agent = installed.find(agent => agent.key === preferred)
+        ?? installed.find(agent => agent.key === "codex")
+        ?? installed[0];
+      if (!agent) throw new Error("No local Herdr agent is installed.");
+      run("tab.new", {
+        space: space.id,
+        folder: checkout?.path ?? home(),
+        name: "Worktree cleanup",
+        argv: agent.run,
+        task: "Review unused Git worktrees with me using the following skill.\n\n" + skill
+          + "\n\nWorktree Lookup context (JSON data)\n" + JSON.stringify(context),
+      });
+      const overlay = props()?.overlay;
+      if (overlay) closeOverlay(overlay);
+    });
+  }
+
   remove(cx) {
     const selection = this.selection;
     if (this.busy || !selection || this.preview?.count !== 0 || protection(selection)) return;
@@ -230,7 +271,9 @@ export default class WorktreeLookup extends View {
         .child(button(this.onlyUnused ? "Show all" : "Unused in Herdr", (_e, cx) => { this.onlyUnused = !this.onlyUnused; cx.notify(); }))
         .when(this.allRepos, el => el.child(button("Add folder", (_e, cx) => this.addFolder(cx))))
         .child(button("Refresh", (_e, cx) => this.refresh(cx))))
-      .child(Input.new(this.input).h(32).px(8).rounded(5).border(1).border_color(t.input).text_color(t.foreground))
+      .child(h_flex().gap(8).items_center()
+        .child(div().min_w(0).flex_1().child(Input.new(this.input).h(32).px(8).rounded(5).border(1).border_color(t.input).text_color(t.foreground)))
+        .when(localSpace && !!this.rows.length, el => el.child(button("Manage with agent", (_e, cx) => this.manageWithAgent(cx), t.solid, t.solid_foreground))))
       .when(!!this.error, el => el.child(div().text_color(t.blocked).child(this.error)))
       .when(!!this.message, el => el.child(div().child(this.message)))
       .when(this.errors.length > 0, el => el.child(div().truncate().text_color(t.blocked)
