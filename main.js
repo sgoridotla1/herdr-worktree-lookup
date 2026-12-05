@@ -159,19 +159,19 @@ export default class WorktreeLookup extends View {
 
   render() {
     const t = theme();
-    const button = (label, onClick) => div().id(label).px(10).py(5).rounded(5)
-      .bg(t.raised).text_color(t.foreground).cursor_pointer()
-      .hover(el => el.bg(t.hover)).on_click(onClick).child(label);
+    const button = (label, onClick, fill = t.raised, ink = t.foreground) => div().id(label).px(10).py(5).rounded(5)
+      .bg(fill).text_color(ink).cursor_pointer()
+      .hover(el => el.bg(t.hover).text_color(t.foreground)).on_click(onClick).child(label);
     const query = this.input.value().trim().toLowerCase();
     const rows = this.rows.filter(row => !this.onlyUnused || !protection(row))
       .filter(row => [row.path, row.repo, row.branch, protection(row)].some(value => value.toLowerCase().includes(query)));
     const grouped = shared(groupingKey) === true;
     const selection = this.selection;
-    const preview = this.preview;
     const localSpace = spaces().some(space => space.active && !space.machine);
     const renderRow = row => {
       const reason = protection(row);
       return h_flex().px(8).py(6).gap(10).items_center().border_b(1).border_color(t.border)
+        .when(row.path === selection?.path, el => el.bg(t.selected))
         .child(v_flex().min_w(0).flex_1()
           .child(div().truncate().child(row.branch || (row.bare ? "Bare repository" : row.head.slice(0, 10) || "Unborn HEAD")))
           .child(div().truncate().text_size(11).text_color(t.dim).child(displayPath(row.path))))
@@ -200,31 +200,52 @@ export default class WorktreeLookup extends View {
       .when(!!this.message, el => el.child(div().child(this.message)))
       .when(this.errors.length > 0, el => el.child(div().truncate().text_color(t.blocked)
         .child(this.errors.length + " scan issues · " + this.errors[0])))
-      .when(!!selection, el => el.child(v_flex().p(10).gap(6).rounded(5).bg(t.raised)
-        .child(div().font_semibold().truncate().child(displayPath(selection.path)))
-        .child(div().text_color(t.dim).child(preview
-          ? (preview.count ? preview.count + " changed or untracked paths" : "Working tree clean")
-          : (this.busy ? "Checking Git status…" : "Git status unavailable")))
-        .when(Boolean(preview?.count), panel => panel
-          .child(v_flex().id("worktree-status").max_h(140).overflow_y_scroll()
-            .children(preview.entries.map(entry => div().font_family("monospace").truncate().child(entry))))
-          .when(preview.count > preview.entries.length, list => list.child(div().text_color(t.dim)
-            .child("Showing the first " + preview.entries.length + " paths. Run git status in the worktree for the full list."))))
-        .when(preview?.count === 0 && !protection(selection), panel => panel.child(div().text_color(t.dim)
-          .child("Removing this checkout keeps the branch. Ignored files in the checkout can be deleted.")))
-        .child(h_flex().gap(8)
-          .child(button("Close preview", (_e, cx) => {
-            if (!this.busy) { this.selection = null; this.preview = null; cx.notify(); }
-          }))
-          .when(localSpace && !this.busy, row => row.child(button("Open tab", (_e, cx) => this.openTab(cx))))
-          .when(!this.busy && preview?.count === 0 && !protection(selection), row =>
-            row.child(button("Confirm removal", (_e, cx) => this.remove(cx)))))))
+      .when(!!selection, el => el.child(this.renderPreview(selection, localSpace, button, t)))
       .child(div().relative().flex_1().min_h(0)
         .child(v_flex().id("inventory").size_full().overflow_y_scroll()
           .when(!rows.length && !this.busy, el => el.child(div().p(8).text_color(t.dim)
             .child(!this.allRepos && !this.currentRepo ? "No local Git repository in this space. Choose All repos to browse." : "No matching worktrees.")))
           .children(this.allRepos && grouped ? this.renderGroups(rows, renderRow, t) : rows.map(renderRow)))
         .child(Scrollbar.vertical("inventory").absolute().inset_0()));
+  }
+
+  renderPreview(selection, localSpace, button, t) {
+    const preview = this.preview;
+    const reason = protection(selection);
+    const canRemove = preview?.count === 0 && !reason;
+    const status = preview
+      ? (preview.count ? preview.count + (preview.count === 1 ? " changed path" : " changed paths") : "Clean checkout")
+      : (this.busy ? "Checking Git status…" : "Git status unavailable");
+    return v_flex().rounded(9).border(1).border_color(t.border).bg(t.surface)
+      .child(h_flex().px(14).py(11).gap(12).items_center()
+        .child(v_flex().flex_1().min_w(0).gap(3)
+          .child(div().font_semibold().text_size(16).truncate()
+            .child(selection.branch || selection.head.slice(0, 10) || "Worktree"))
+          .child(div().text_size(11).text_color(t.muted).truncate().child(displayPath(selection.path))))
+        .child(div().px(9).py(4).rounded(5).bg(t.raised).text_size(11).font_semibold()
+          .text_color(preview ? (preview.count ? t.working : t.done) : t.muted).child(status)))
+      .when(Boolean(preview?.count), card => card.child(v_flex().mx(14).mb(10).gap(5)
+        .child(v_flex().id("worktree-status").max_h(150).overflow_y_scroll()
+          .rounded(5).border(1).border_color(t.border).bg(t.background)
+          .children(preview.entries.map(entry => {
+            const code = entry.slice(0, 2).trim();
+            return h_flex().px(8).py(3).gap(8).items_center()
+              .child(div().min_w(64).text_size(10).font_semibold()
+                .text_color(code === "??" ? t.accent : t.working).child(code === "??" ? "Untracked" : code))
+              .child(div().flex_1().min_w(0).text_size(11).truncate().child(entry.slice(3)));
+          })))
+        .when(preview.count > preview.entries.length, list => list.child(div().text_size(11).text_color(t.muted)
+          .child("Showing " + preview.entries.length + " of " + preview.count + " paths. Open the tab for the full list.")))))
+      .child(h_flex().px(14).py(8).gap(8).items_center().border_t(1).border_color(t.border)
+        .child(div().flex_1().min_w(0).text_size(11).text_color(t.muted)
+          .child(reason || (canRemove ? "The branch is kept. Ignored files may be deleted." : "")))
+        .child(button("Close", (_e, cx) => {
+          if (!this.busy) { this.selection = null; this.preview = null; cx.notify(); }
+        }, t.surface))
+        .when(localSpace && !this.busy, row => row.child(button("Open tab", (_e, cx) => this.openTab(cx),
+          canRemove ? t.raised : t.solid, canRemove ? t.foreground : t.solid_foreground)))
+        .when(!this.busy && canRemove, row => row.child(button("Confirm removal", (_e, cx) => this.remove(cx))
+          .border(1).border_color(t.blocked).text_color(t.blocked))));
   }
 
   renderGroups(rows, renderRow, t) {
