@@ -7,6 +7,13 @@ const groupingKey = "worktree-lookup.groupByRepo";
 const localFolders = () => spaces().filter(space => !space.machine).map(space => space.folder).filter(Boolean);
 const displayPath = path => path.startsWith(home() + "/") ? "~" + path.slice(home().length) : path;
 
+function formatBytes(bytes) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  const unit = bytes === 0 ? 0 : Math.min(units.length - 1, Math.floor(Math.log2(bytes) / 10));
+  const value = bytes / (1024 ** unit);
+  return (unit && value < 10 ? value.toFixed(1) : Math.round(value)) + " " + units[unit];
+}
+
 function currentFolders() {
   const space = spaces().find(space => space.active);
   if (!space || space.machine) return [];
@@ -38,12 +45,13 @@ export default class WorktreeLookup extends View {
   init(_props, cx) {
     this.rows = [];
     this.errors = [];
+    this.sizes = new Map();
     this.input = InputState.new({ value: "", placeholder: "Search branch, repository or path" });
     this.input.on("change", (_event, cx) => cx.notify());
     if (!checking()) this.refresh(cx);
   }
 
-  async load() {
+  async load(cx) {
     const current = currentFolders();
     const roots = [];
     if (this.allRepos) {
@@ -67,6 +75,31 @@ export default class WorktreeLookup extends View {
     this.rows = data.rows;
     this.errors = data.errors;
     this.currentRepo = data.currentRepo;
+    this.measureSizes(cx, data.rows);
+  }
+
+  measureSizes(cx, rows) {
+    const sizes = new Map();
+    this.sizes = sizes;
+    const paths = rows.filter(row => !row.missing).map(row => row.path);
+    cx.spawn(async cx => {
+      for (let index = 0; index < paths.length && this.sizes === sizes; index += 4) {
+        const batch = paths.slice(index, index + 4);
+        try {
+          const result = await invoke("disk_usage", { paths: batch });
+          for (const path of batch) sizes.set(path, result.bytesByPath[path] ?? null);
+        } catch {
+          for (const path of batch) sizes.set(path, null);
+        }
+        if (this.sizes === sizes) cx.notify();
+      }
+    });
+  }
+
+  sizeLabel(row) {
+    const bytes = this.sizes.get(row.path);
+    if (row.missing || bytes === null) return "Size unavailable";
+    return bytes === undefined ? "Measuring…" : formatBytes(bytes);
   }
 
   perform(cx, action) {
@@ -77,7 +110,7 @@ export default class WorktreeLookup extends View {
     cx.notify();
     cx.spawn(async cx => {
       try {
-        await action();
+        await action(cx);
       } catch (error) {
         this.error = error.message || String(error);
       } finally {
@@ -88,8 +121,8 @@ export default class WorktreeLookup extends View {
   }
 
   refresh(cx) {
-    this.perform(cx, async () => {
-      await this.load();
+    this.perform(cx, async cx => {
+      await this.load(cx);
       if (this.selection) {
         const row = this.rows.find(row => row.path === this.selection.path);
         this.selection = row && !row.bare && !row.missing ? row : null;
@@ -102,17 +135,18 @@ export default class WorktreeLookup extends View {
     if (this.busy || Boolean(this.allRepos) === allRepos) return;
     this.allRepos = allRepos;
     this.rows = [];
+    this.sizes = new Map();
     this.errors = [];
     this.selection = null;
     this.refresh(cx);
   }
 
   addFolder(cx) {
-    this.perform(cx, async () => {
+    this.perform(cx, async cx => {
       const folder = await pickFolder({ prompt: "Scan folder" });
       if (!folder) return;
       setShared(extraRootsKey, [...new Set([...(shared(extraRootsKey) ?? []), folder])]);
-      await this.load();
+      await this.load(cx);
     });
   }
 
@@ -142,7 +176,7 @@ export default class WorktreeLookup extends View {
   remove(cx) {
     const selection = this.selection;
     if (this.busy || !selection || this.preview?.count !== 0 || protection(selection)) return;
-    this.perform(cx, async () => {
+    this.perform(cx, async cx => {
       try {
         await invoke("remove", { selection, folders: localFolders() });
       } catch (error) {
@@ -153,7 +187,7 @@ export default class WorktreeLookup extends View {
       this.preview = null;
       this.rows = this.rows.filter(row => row.path !== selection.path);
       this.message = "Removed " + displayPath(selection.path);
-      await this.load();
+      await this.load(cx);
     });
   }
 
@@ -175,6 +209,7 @@ export default class WorktreeLookup extends View {
         .child(v_flex().min_w(0).flex_1()
           .child(div().truncate().child(row.branch || (row.bare ? "Bare repository" : row.head.slice(0, 10) || "Unborn HEAD")))
           .child(div().truncate().text_size(11).text_color(t.dim).child(displayPath(row.path))))
+        .child(div().flex_none().text_color(t.muted).text_size(11).child(this.sizeLabel(row)))
         .when(!!reason, el => el.child(div().text_color(t.dim).text_size(11).child(reason)))
         .when(!row.bare && !row.missing, el => el.child(
           button("Inspect", (_e, cx) => this.inspect(row, cx)).id("inspect:" + row.path)));
@@ -222,6 +257,7 @@ export default class WorktreeLookup extends View {
           .child(div().font_semibold().text_size(16).truncate()
             .child(selection.branch || selection.head.slice(0, 10) || "Worktree"))
           .child(div().text_size(11).text_color(t.muted).truncate().child(displayPath(selection.path))))
+        .child(div().text_size(11).text_color(t.muted).child(this.sizeLabel(selection)))
         .child(div().px(9).py(4).rounded(5).bg(t.raised).text_size(11).font_semibold()
           .text_color(preview ? (preview.count ? t.working : t.done) : t.muted).child(status)))
       .when(Boolean(preview?.count), card => card.child(v_flex().mx(14).mb(10).gap(5)

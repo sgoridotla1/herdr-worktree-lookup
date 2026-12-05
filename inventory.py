@@ -1,4 +1,5 @@
 """List local Git worktrees and remove a single reviewed checkout."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -117,6 +118,19 @@ def worktree_status(path):
     return git(path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
 
 
+def disk_usage(paths):
+    def measure(path):
+        try:
+            # One invocation per checkout keeps hard-link accounting independent.
+            kibibytes = int(command(["du", "-skx", str(Path(path).resolve())]).partition("\t")[0])
+            return path, kibibytes * 1024
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return path, None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return {"bytesByPath": dict(pool.map(measure, paths))}
+
+
 def inspect_worktree(path):
     checkout = Path(path).resolve()
     top = Path(git(checkout, "rev-parse", "--show-toplevel").rstrip("\n")).resolve()
@@ -149,7 +163,7 @@ def remove(selection, folders):
 if __name__ == "__main__":
     try:
         action, payload = sys.argv[1], json.loads(sys.argv[2])
-        actions = {"list": inventory, "inspect": inspect_worktree, "remove": remove}
+        actions = {"list": inventory, "inspect": inspect_worktree, "remove": remove, "disk_usage": disk_usage}
         result = actions[action](**payload)
         print(json.dumps(result))
     except (ValueError, OSError, subprocess.SubprocessError) as error:

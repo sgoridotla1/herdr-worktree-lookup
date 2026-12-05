@@ -14,6 +14,7 @@ Follow [SETUP.md](SETUP.md) for manual setup, or give this prompt to a coding ag
 - **All repos** scans local Herdr folders and common project and worktree directories. Use **Add folder** to include another location.
 - **Group by repo** places the current repo first.
 - **Unused in Herdr** surfaces linked checkouts to review.
+- Each row shows the worktree directory's disk usage, including ignored files. A directory's size includes worktrees nested inside it.
 - **Inspect** lists modified and untracked paths. **Open tab** starts a terminal in that checkout so you can review the full Git status and diffs.
 - **Confirm removal** appears for clean checkouts eligible for removal. Git preserves the branch, and ignored files in the checkout can be deleted.
 
